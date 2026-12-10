@@ -60,13 +60,6 @@ An agent counts as installed when its config directory exists. Agents that read 
 
 Missing an agent? PRs welcome: add a row to the `AGENTS` table in `skld` and link its docs.
 
-## Safety
-
-- **Checks before changing.** `link` plans every change first. If two skills share a name, or a link would clash with one pointing elsewhere, it fails without touching anything.
-- **Only symlinks.** `skld` never creates, replaces or removes real files or directories, even with `--force`.
-- **Absolute links.** Links point at the real path of each skill.
-- **No state.** There's no config or cache: the targets themselves are the record.
-
 ## Install
 
 `skld` is a single bash script with no dependencies (works with macOS's bash 3.2).
