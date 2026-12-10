@@ -28,7 +28,7 @@
 set -u
 
 # Known agents: name|directory that signals it's installed|skills directory it
-# reads. Paths are relative to $HOME. Agents that read the shared
+# reads. Paths are relative to ${HOME}. Agents that read the shared
 # ~/.agents/skills directory link there, so each skill is linked once for all
 # of them. Sources (checked 2026-12):
 #   claude    https://code.claude.com/docs/en/skills
@@ -84,7 +84,7 @@ EOF
 
 # Print all arguments as one line to stdout, unless --quiet.
 say() {
-  [[ "$QUIET" -eq 1 ]] || printf '%s\n' "$*"
+  [[ "${QUIET}" -eq 1 ]] || printf '%s\n' "$*"
 }
 
 # Print all arguments as an error to stderr and exit 1.
@@ -100,10 +100,10 @@ die() {
 act() {
   local message=$1
   shift
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf 'would %s\n' "$message"
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    printf 'would %s\n' "${message}"
   else
-    "$@" && say "$message"
+    "$@" && say "${message}"
   fi
 }
 
@@ -129,32 +129,34 @@ resolve_dir() {
 offer_repo_root() {
   local dir=$1
   local repo repo_skills skill answer
-  repo=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || return 1
-  repo=$(abspath "$repo") || return 1
-  [[ "$repo" != "$dir" ]] || return 1
-  repo_skills=$(find_skills "$repo")
-  [[ -n "$repo_skills" ]] || return 1
+  repo=$(git -C "${dir}" rev-parse --show-toplevel 2>/dev/null) || return 1
+  repo=$(abspath "${repo}") || return 1
+  [[ "${repo}" != "${dir}" ]] || return 1
+  repo_skills=$(find_skills "${repo}")
+  [[ -n "${repo_skills}" ]] || return 1
 
-  printf 'No skills under %s. Found these in the repo root %s:\n' "$dir" "$repo" >&2
+  printf 'No skills under %s. Found these in the repo root %s:\n' \
+    "${dir}" "${repo}" >&2
   while IFS= read -r skill; do
-    printf '  %s\n' "$skill" >&2
+    printf '  %s\n' "${skill}" >&2
   done <<EOF
-$repo_skills
+${repo_skills}
 EOF
 
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf '%s\n' "$repo"
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    printf '%s\n' "${repo}"
     return 0
   fi
   if [[ ! -t 0 ]]; then
-    printf 'skld: not linking without confirmation; to link the repo root, run: skld link %s\n' "$repo" >&2
+    printf 'skld: not linking without confirmation; %s %s\n' \
+      'to link the repo root, run: skld link' "${repo}" >&2
     exit 2
   fi
   printf 'Link them? [y/N] ' >&2
   read -r answer || answer=''
-  case "$answer" in
+  case "${answer}" in
     y | Y | yes | YES)
-      printf '%s\n' "$repo"
+      printf '%s\n' "${repo}"
       ;;
     *)
       printf 'skld: nothing linked\n' >&2
@@ -167,9 +169,9 @@ EOF
 targets() {
   local name detect target
   while IFS='|' read -r name detect target; do
-    [[ -d "$HOME/$detect" ]] && printf '%s\n' "$HOME/$target"
+    [[ -d "${HOME}/${detect}" ]] && printf '%s\n' "${HOME}/${target}"
   done <<EOF
-$AGENTS
+${AGENTS}
 EOF
 }
 
@@ -177,8 +179,10 @@ EOF
 detected_targets() {
   local found
   found=$(targets | unique)
-  [[ -n "$found" ]] || die "no agents detected (see \`skld agents\`); missing one? PRs welcome: $REPO_URL"
-  printf '%s\n' "$found"
+  [[ -n "${found}" ]] \
+    || die "no agents detected (see \`skld agents\`);" \
+      "missing one? PRs welcome: ${REPO_URL}"
+  printf '%s\n' "${found}"
 }
 
 # Filter stdin to its unique non-empty lines, keeping their order.
@@ -190,9 +194,10 @@ unique() {
 # Skills nested inside another skill are ignored.
 find_skills() {
   local file
-  find "$1" -name SKILL.md -not -path '*/.git/*' -not -path '*/node_modules/*' 2>/dev/null \
+  find "$1" -name SKILL.md \
+    -not -path '*/.git/*' -not -path '*/node_modules/*' 2>/dev/null \
     | while IFS= read -r file; do
-      abspath "$(dirname "$file")"
+      abspath "$(dirname "${file}")"
     done \
     | sort -u \
     | awk 'prev == "" || index($0, prev "/") != 1 { print; prev = $0 }'
@@ -202,7 +207,7 @@ find_skills() {
 links_in() {
   local entry
   for entry in "$1"/*; do
-    [[ -L "$entry" ]] && printf '%s\n' "$entry"
+    [[ -L "${entry}" ]] && printf '%s\n' "${entry}"
   done
 }
 
@@ -211,12 +216,12 @@ cmd_agents() {
   local name detect target found
   printf '%-10s %-10s %s\n' AGENT DETECTED TARGET
   while IFS='|' read -r name detect target; do
-    if [[ -d "$HOME/$detect" ]]; then found=yes; else found=no; fi
+    if [[ -d "${HOME}/${detect}" ]]; then found=yes; else found=no; fi
     # The tilde is for display only, not expansion.
     # shellcheck disable=SC2088
-    printf '%-10s %-10s %s\n' "$name" "$found" "~/$target"
+    printf '%-10s %-10s %s\n' "${name}" "${found}" "~/${target}"
   done <<EOF
-$AGENTS
+${AGENTS}
 EOF
 }
 
@@ -229,30 +234,31 @@ cmd_prune() {
   local all_targets target link
   all_targets=$(detected_targets) || exit 1
   while IFS= read -r target; do
-    [[ -n "$target" ]] || continue
-    if [[ ! -d "$target" ]]; then
+    [[ -n "${target}" ]] || continue
+    if [[ ! -d "${target}" ]]; then
       # A --dry-run link already reported this target as would-be created.
-      case "$created_targets" in
-        *"|$target|"*) ;;
-        *) say "skip: $target (does not exist)" ;;
+      case "${created_targets}" in
+        *"|${target}|"*) ;;
+        *) say "skip: ${target} (does not exist)" ;;
       esac
       continue
     fi
     while IFS= read -r link; do
-      [[ -n "$link" ]] || continue
-      if printf '%s\n' "$reported" | grep -Fxq -- "$link"; then
+      [[ -n "${link}" ]] || continue
+      if printf '%s\n' "${reported}" | grep -Fxq -- "${link}"; then
         continue
       fi
-      if [[ -e "$link" ]]; then
-        say "skip: $link -> $(readlink "$link") (ok)"
+      if [[ -e "${link}" ]]; then
+        say "skip: ${link} -> $(readlink "${link}") (ok)"
       else
-        act "prune: $link (was dangling -> $(readlink "$link"))" rm "$link"
+        act "prune: ${link} (was dangling -> $(readlink "${link}"))" \
+          rm "${link}"
       fi
     done <<EOF
-$(links_in "$target")
+$(links_in "${target}")
 EOF
   done <<EOF
-$all_targets
+${all_targets}
 EOF
 }
 
@@ -261,24 +267,25 @@ cmd_status() {
   local all_targets target links link state
   all_targets=$(detected_targets) || exit 1
   while IFS= read -r target; do
-    printf '%s\n' "$target"
-    if [[ ! -d "$target" ]]; then
+    printf '%s\n' "${target}"
+    if [[ ! -d "${target}" ]]; then
       printf '  (does not exist yet)\n'
       continue
     fi
-    links=$(links_in "$target")
-    if [[ -z "$links" ]]; then
+    links=$(links_in "${target}")
+    if [[ -z "${links}" ]]; then
       printf '  (no links)\n'
       continue
     fi
     while IFS= read -r link; do
-      if [[ -e "$link" ]]; then state=ok; else state=dangling; fi
-      printf '  %-9s %s -> %s\n' "$state" "$(basename "$link")" "$(readlink "$link")"
+      if [[ -e "${link}" ]]; then state=ok; else state=dangling; fi
+      printf '  %-9s %s -> %s\n' "${state}" "$(basename "${link}")" \
+        "$(readlink "${link}")"
     done <<EOF
-$links
+${links}
 EOF
   done <<EOF
-$all_targets
+${all_targets}
 EOF
 }
 
@@ -290,34 +297,39 @@ cmd_link() {
   local dir=${1:-.}
   local root skills repo dupes name skill all_targets target link current
   local action plan conflicts handled previous
-  root=$(resolve_dir "$dir") || exit 1
+  root=$(resolve_dir "${dir}") || exit 1
 
-  skills=$(find_skills "$root")
-  if [[ -z "$skills" && -z "${1:-}" ]]; then
-    repo=$(offer_repo_root "$root")
+  skills=$(find_skills "${root}")
+  if [[ -z "${skills}" && -z "${1:-}" ]]; then
+    repo=$(offer_repo_root "${root}")
     case $? in
       0)
-        root=$repo
-        skills=$(find_skills "$root")
+        root=${repo}
+        skills=$(find_skills "${root}")
         ;;
       1) ;;
       *) exit 1 ;;
     esac
   fi
-  [[ -n "$skills" ]] || die "no skills (directories with SKILL.md) under $root"
+  [[ -n "${skills}" ]] \
+    || die "no skills (directories with SKILL.md) under ${root}"
 
   # Fail on two different skills sharing a name.
-  dupes=$(printf '%s\n' "$skills" | while IFS= read -r skill; do basename "$skill"; done | sort | uniq -d)
-  if [[ -n "$dupes" ]]; then
-    printf 'skld: duplicate skill names under %s:\n' "$root" >&2
+  dupes=$(printf '%s\n' "${skills}" \
+    | while IFS= read -r skill; do basename "${skill}"; done \
+    | sort | uniq -d)
+  if [[ -n "${dupes}" ]]; then
+    printf 'skld: duplicate skill names under %s:\n' "${root}" >&2
     while IFS= read -r name; do
       while IFS= read -r skill; do
-        [[ "$(basename "$skill")" == "$name" ]] && printf '  %s\n' "$skill" >&2
+        if [[ "$(basename "${skill}")" == "${name}" ]]; then
+          printf '  %s\n' "${skill}" >&2
+        fi
       done <<EOF
-$skills
+${skills}
 EOF
     done <<EOF
-$dupes
+${dupes}
 EOF
     exit 1
   fi
@@ -330,70 +342,77 @@ EOF
   conflicts=''
   while IFS= read -r target; do
     while IFS= read -r skill; do
-      link="$target/$(basename "$skill")"
+      link="${target}/$(basename "${skill}")"
       current=''
-      if [[ -L "$link" ]]; then
-        current=$(readlink "$link")
-        if [[ "$current" == "$skill" ]]; then
+      if [[ -L "${link}" ]]; then
+        current=$(readlink "${link}")
+        if [[ "${current}" == "${skill}" ]]; then
           action='skip'
-        elif [[ ! -e "$link" ]]; then
+        elif [[ ! -e "${link}" ]]; then
           action='fix'
-        elif [[ "$FORCE" -eq 1 ]]; then
+        elif [[ "${FORCE}" -eq 1 ]]; then
           action='replace'
         else
-          conflicts="$conflicts  $link -> $current (wanted $skill)
+          conflicts+="  ${link} -> ${current} (wanted ${skill})
 "
           continue
         fi
-      elif [[ -e "$link" ]]; then
-        conflicts="$conflicts  $link exists and is not a symlink (never replaced)
+      elif [[ -e "${link}" ]]; then
+        conflicts+="  ${link} exists and is not a symlink (never replaced)
 "
         continue
       else
         action='link'
       fi
-      plan="$plan$action|$link|$skill|$current
+      plan+="${action}|${link}|${skill}|${current}
 "
     done <<EOF
-$skills
+${skills}
 EOF
   done <<EOF
-$all_targets
+${all_targets}
 EOF
 
-  if [[ -n "$conflicts" ]]; then
-    printf 'skld: nothing linked; these would clash (use --force to replace links):\n%s' "$conflicts" >&2
+  if [[ -n "${conflicts}" ]]; then
+    printf 'skld: nothing linked; these would clash %s\n%s' \
+      '(use --force to replace links):' "${conflicts}" >&2
     exit 1
   fi
 
   handled=''
   while IFS='|' read -r action link skill previous; do
-    [[ -n "$link" ]] || continue
-    handled="$handled$link
+    [[ -n "${link}" ]] || continue
+    handled+="${link}
 "
-    target=$(dirname "$link")
+    target=$(dirname "${link}")
     # Track created targets, as --dry-run doesn't actually create them.
-    if [[ ! -d "$target" ]]; then
-      case "$created_targets" in
-        *"|$target|"*) ;;
+    if [[ ! -d "${target}" ]]; then
+      case "${created_targets}" in
+        *"|${target}|"*) ;;
         *)
-          act "create: $target" mkdir -p "$target"
-          created_targets="$created_targets|$target|"
+          act "create: ${target}" mkdir -p "${target}"
+          created_targets+="|${target}|"
           ;;
       esac
     fi
-    case "$action" in
-      skip) say "skip: $link -> $skill (already linked)" ;;
-      link) act "link: $link -> $skill" ln -sfn "$skill" "$link" ;;
-      fix) act "fix: $link -> $skill (was dangling -> $previous)" ln -sfn "$skill" "$link" ;;
-      replace) act "replace: $link -> $skill (was -> $previous)" ln -sfn "$skill" "$link" ;;
-      *) die "internal error: unknown action $action" ;;
+    case "${action}" in
+      skip) say "skip: ${link} -> ${skill} (already linked)" ;;
+      link) act "link: ${link} -> ${skill}" ln -sfn "${skill}" "${link}" ;;
+      fix)
+        act "fix: ${link} -> ${skill} (was dangling -> ${previous})" \
+          ln -sfn "${skill}" "${link}"
+        ;;
+      replace)
+        act "replace: ${link} -> ${skill} (was -> ${previous})" \
+          ln -sfn "${skill}" "${link}"
+        ;;
+      *) die "internal error: unknown action ${action}" ;;
     esac
   done <<EOF
-$plan
+${plan}
 EOF
 
-  cmd_prune "$handled"
+  cmd_prune "${handled}"
 }
 
 # Remove every link pointing into a directory, reporting every link seen.
@@ -402,30 +421,30 @@ EOF
 cmd_unlink() {
   local dir=${1:-.}
   local root all_targets target link current
-  root=$(resolve_dir "$dir") || exit 1
+  root=$(resolve_dir "${dir}") || exit 1
   all_targets=$(detected_targets) || exit 1
   while IFS= read -r target; do
-    [[ -n "$target" ]] || continue
-    if [[ ! -d "$target" ]]; then
-      say "skip: $target (does not exist)"
+    [[ -n "${target}" ]] || continue
+    if [[ ! -d "${target}" ]]; then
+      say "skip: ${target} (does not exist)"
       continue
     fi
     while IFS= read -r link; do
-      [[ -n "$link" ]] || continue
-      current=$(readlink "$link")
-      case "$current" in
-        "$root" | "$root"/*)
-          act "unlink: $link (was -> $current)" rm "$link"
+      [[ -n "${link}" ]] || continue
+      current=$(readlink "${link}")
+      case "${current}" in
+        "${root}" | "${root}"/*)
+          act "unlink: ${link} (was -> ${current})" rm "${link}"
           ;;
         *)
-          say "skip: $link -> $current (not from $root)"
+          say "skip: ${link} -> ${current} (not from ${root})"
           ;;
       esac
     done <<EOF
-$(links_in "$target")
+$(links_in "${target}")
 EOF
   done <<EOF
-$all_targets
+${all_targets}
 EOF
 }
 
@@ -443,9 +462,9 @@ main() {
         ;;
       -*) die "unknown option: $1 (see --help)" ;;
       *)
-        if [[ -z "$command" ]]; then
+        if [[ -z "${command}" ]]; then
           command=$1
-        elif [[ -z "$positional" ]]; then
+        elif [[ -z "${positional}" ]]; then
           positional=$1
         else
           die "too many arguments (see --help)"
@@ -456,18 +475,18 @@ main() {
   done
   readonly DRY_RUN FORCE QUIET
 
-  case "$command" in
-    link) cmd_link "$positional" ;;
-    unlink) cmd_unlink "$positional" ;;
+  case "${command}" in
+    link) cmd_link "${positional}" ;;
+    unlink) cmd_unlink "${positional}" ;;
     prune | status | agents)
-      [[ -z "$positional" ]] || die "$command takes no directory"
-      "cmd_$command"
+      [[ -z "${positional}" ]] || die "${command} takes no directory"
+      "cmd_${command}"
       ;;
     '')
       usage
       exit 1
       ;;
-    *) die "unknown command: $command (see --help)" ;;
+    *) die "unknown command: ${command} (see --help)" ;;
   esac
 }
 

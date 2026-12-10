@@ -88,7 +88,7 @@ make test     # run tests only
 
 Tests run against a throwaway `$HOME`. The prompt tests also need `git` and `python3` (for a pseudo-terminal), and are skipped without them.
 
-Code follows the [Google Shell Style Guide](https://google.github.io/styleguide/shellguide.html), except that variables are only brace-delimited (`${var}`) where required. `make lint` enforces what it can via [ShellCheck](https://www.shellcheck.net/) (see `.shellcheckrc`) and [shfmt](https://github.com/mvdan/sh).
+Code follows the [Google Shell Style Guide](https://google.github.io/styleguide/shellguide.html). `make lint` enforces what it can via [ShellCheck](https://www.shellcheck.net/) (see `.shellcheckrc`), [shfmt](https://github.com/mvdan/sh) and an 80-column check.
 
 ## License
 

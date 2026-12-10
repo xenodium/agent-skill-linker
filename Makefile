@@ -7,9 +7,13 @@ SHFMT = shfmt -i 2 -ci -bn
 
 check: lint test
 
+# Google's style guide caps lines at 80 columns, exempting URLs.
 lint:
 	shellcheck $(SCRIPTS)
 	$(SHFMT) -d $(SCRIPTS)
+	@awk 'length > 80 && !/https?:\/\// { \
+	  printf "%s:%d: over 80 columns\n", FILENAME, FNR; bad = 1 } \
+	  END { exit bad }' $(SCRIPTS)
 
 format:
 	$(SHFMT) -w $(SCRIPTS)
