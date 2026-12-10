@@ -1,0 +1,474 @@
+#!/bin/bash
+
+# skld (agent-skill-linker): link agent skills into each installed coding
+# agent's skills directory.
+#
+# A skill is any directory containing a SKILL.md. Skills are symlinked
+# (absolute paths), so edits in the source repo take effect immediately.
+# Only symlinks are ever created or removed; real directories are left alone.
+#
+# Usage: skld <command> [options] [DIR]
+# Run `skld --help` for details.
+#
+# Copyright (C) 2026 Alvaro Ramirez
+#
+# This program is free software: you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published by the Free
+# Software Foundation, either version 3 of the License, or (at your option)
+# any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+# FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
+# more details.
+#
+# You should have received a copy of the GNU General Public License along
+# with this program. If not, see <https://www.gnu.org/licenses/>.
+
+set -u
+
+# Known agents: name|directory that signals it's installed|skills directory it
+# reads. Paths are relative to $HOME. Agents that read the shared
+# ~/.agents/skills directory link there, so each skill is linked once for all
+# of them. Sources (checked 2026-12):
+#   claude    https://code.claude.com/docs/en/skills
+#   codex     https://developers.openai.com/codex/skills
+#   gemini    https://geminicli.com/docs/cli/skills/
+#   copilot   https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills
+#   amp       https://ampcode.com/docs/customize/skills
+#   opencode  https://opencode.ai/docs/skills/
+#   cursor    https://cursor.com/docs/context/skills
+readonly AGENTS='claude|.claude|.claude/skills
+codex|.codex|.agents/skills
+gemini|.gemini|.agents/skills
+copilot|.copilot|.agents/skills
+amp|.config/amp|.agents/skills
+opencode|.config/opencode|.config/opencode/skills
+cursor|.cursor|.cursor/skills'
+
+readonly REPO_URL='https://github.com/xenodium/agent-skill-linker'
+
+# Options, set once by main.
+DRY_RUN=0
+FORCE=0
+QUIET=0
+
+# Targets created (or, with --dry-run, that would be) by link, as |dir|.
+# Shared between cmd_link and cmd_prune.
+created_targets=''
+
+# Print usage to stdout.
+usage() {
+  cat <<'EOF'
+Usage: skld <command> [options] [DIR]
+
+Link agent skills (directories containing SKILL.md) into the skills
+directory of every detected coding agent.
+
+Commands:
+  link [DIR]     Link all skills found under DIR (default: current directory),
+                 then prune dangling links. Fails without changing anything
+                 if two skills share a name or a link would clash.
+  unlink [DIR]   Remove links pointing into DIR (default: current directory).
+  prune          Remove dangling links from every target.
+  status         List links in every target, marking each ok or dangling.
+  agents         Show known agents, whether detected, and their targets.
+
+Options:
+  -n, --dry-run      Print what would change without changing anything.
+  -f, --force        Replace existing links that point elsewhere.
+  -q, --quiet        Only print errors.
+  -h, --help         Show this help.
+EOF
+}
+
+# Print all arguments as one line to stdout, unless --quiet.
+say() {
+  [[ "$QUIET" -eq 1 ]] || printf '%s\n' "$*"
+}
+
+# Print all arguments as an error to stderr and exit 1.
+die() {
+  printf 'skld: %s\n' "$*" >&2
+  exit 1
+}
+
+# Run a command and report it, or only report it with --dry-run.
+# Arguments:
+#   $1: message describing the change.
+#   $2...: command to run.
+act() {
+  local message=$1
+  shift
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf 'would %s\n' "$message"
+  else
+    "$@" && say "$message"
+  fi
+}
+
+# Print the real path of directory $1. Returns non-zero if it can't be entered.
+abspath() {
+  (cd "$1" 2>/dev/null && pwd -P)
+}
+
+# Print the real path of directory $1, or exit explaining why it can't.
+resolve_dir() {
+  [[ -e "$1" ]] || die "no such directory: $1"
+  [[ -d "$1" ]] || die "not a directory: $1"
+  abspath "$1" || die "can't access directory: $1"
+}
+
+# With no skills under directory $1 (an omitted DIR), offer the skills in its
+# git repo root instead, asking first when interactive.
+# Outputs:
+#   The repo root to use, on stdout. The offer and prompt go to stderr.
+# Returns:
+#   0 when accepted (or --dry-run), 1 when there's nothing to offer.
+#   Exits 2 when the user declines or there's no terminal to ask on.
+offer_repo_root() {
+  local dir=$1
+  local repo repo_skills skill answer
+  repo=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || return 1
+  repo=$(abspath "$repo") || return 1
+  [[ "$repo" != "$dir" ]] || return 1
+  repo_skills=$(find_skills "$repo")
+  [[ -n "$repo_skills" ]] || return 1
+
+  printf 'No skills under %s. Found these in the repo root %s:\n' "$dir" "$repo" >&2
+  while IFS= read -r skill; do
+    printf '  %s\n' "$skill" >&2
+  done <<EOF
+$repo_skills
+EOF
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf '%s\n' "$repo"
+    return 0
+  fi
+  if [[ ! -t 0 ]]; then
+    printf 'skld: not linking without confirmation; to link the repo root, run: skld link %s\n' "$repo" >&2
+    exit 2
+  fi
+  printf 'Link them? [y/N] ' >&2
+  read -r answer || answer=''
+  case "$answer" in
+    y | Y | yes | YES)
+      printf '%s\n' "$repo"
+      ;;
+    *)
+      printf 'skld: nothing linked\n' >&2
+      exit 2
+      ;;
+  esac
+}
+
+# Print the skills directory of every detected agent, one per line.
+targets() {
+  local name detect target
+  while IFS='|' read -r name detect target; do
+    [[ -d "$HOME/$detect" ]] && printf '%s\n' "$HOME/$target"
+  done <<EOF
+$AGENTS
+EOF
+}
+
+# Like targets, but deduped, and exiting when no agent is detected.
+detected_targets() {
+  local found
+  found=$(targets | unique)
+  [[ -n "$found" ]] || die "no agents detected (see \`skld agents\`); missing one? PRs welcome: $REPO_URL"
+  printf '%s\n' "$found"
+}
+
+# Filter stdin to its unique non-empty lines, keeping their order.
+unique() {
+  awk 'NF && !seen[$0]++'
+}
+
+# Print the real path of every skill directory under $1, one per line.
+# Skills nested inside another skill are ignored.
+find_skills() {
+  local file
+  find "$1" -name SKILL.md -not -path '*/.git/*' -not -path '*/node_modules/*' 2>/dev/null \
+    | while IFS= read -r file; do
+      abspath "$(dirname "$file")"
+    done \
+    | sort -u \
+    | awk 'prev == "" || index($0, prev "/") != 1 { print; prev = $0 }'
+}
+
+# Print every symlink in target directory $1, one per line.
+links_in() {
+  local entry
+  for entry in "$1"/*; do
+    [[ -L "$entry" ]] && printf '%s\n' "$entry"
+  done
+}
+
+# Print every known agent, whether it's detected, and its target directory.
+cmd_agents() {
+  local name detect target found
+  printf '%-10s %-10s %s\n' AGENT DETECTED TARGET
+  while IFS='|' read -r name detect target; do
+    if [[ -d "$HOME/$detect" ]]; then found=yes; else found=no; fi
+    # The tilde is for display only, not expansion.
+    # shellcheck disable=SC2088
+    printf '%-10s %-10s %s\n' "$name" "$found" "~/$target"
+  done <<EOF
+$AGENTS
+EOF
+}
+
+# Report every link in every target, removing dangling ones.
+# Arguments:
+#   $1: optional links (one per line) already reported by the caller, which
+#       aren't repeated.
+cmd_prune() {
+  local reported=${1:-}
+  local all_targets target link
+  all_targets=$(detected_targets) || exit 1
+  while IFS= read -r target; do
+    [[ -n "$target" ]] || continue
+    if [[ ! -d "$target" ]]; then
+      # A --dry-run link already reported this target as would-be created.
+      case "$created_targets" in
+        *"|$target|"*) ;;
+        *) say "skip: $target (does not exist)" ;;
+      esac
+      continue
+    fi
+    while IFS= read -r link; do
+      [[ -n "$link" ]] || continue
+      if printf '%s\n' "$reported" | grep -Fxq -- "$link"; then
+        continue
+      fi
+      if [[ -e "$link" ]]; then
+        say "skip: $link -> $(readlink "$link") (ok)"
+      else
+        act "prune: $link (was dangling -> $(readlink "$link"))" rm "$link"
+      fi
+    done <<EOF
+$(links_in "$target")
+EOF
+  done <<EOF
+$all_targets
+EOF
+}
+
+# List every link in every target, marking each ok or dangling.
+cmd_status() {
+  local all_targets target links link state
+  all_targets=$(detected_targets) || exit 1
+  while IFS= read -r target; do
+    printf '%s\n' "$target"
+    if [[ ! -d "$target" ]]; then
+      printf '  (does not exist yet)\n'
+      continue
+    fi
+    links=$(links_in "$target")
+    if [[ -z "$links" ]]; then
+      printf '  (no links)\n'
+      continue
+    fi
+    while IFS= read -r link; do
+      if [[ -e "$link" ]]; then state=ok; else state=dangling; fi
+      printf '  %-9s %s -> %s\n' "$state" "$(basename "$link")" "$(readlink "$link")"
+    done <<EOF
+$links
+EOF
+  done <<EOF
+$all_targets
+EOF
+}
+
+# Link every skill under a directory into every target, then prune.
+# Arguments:
+#   $1: directory to search, or empty for the current directory (in which
+#       case the git repo root may be offered instead).
+cmd_link() {
+  local dir=${1:-.}
+  local root skills repo dupes name skill all_targets target link current
+  local action plan conflicts handled previous
+  root=$(resolve_dir "$dir") || exit 1
+
+  skills=$(find_skills "$root")
+  if [[ -z "$skills" && -z "${1:-}" ]]; then
+    repo=$(offer_repo_root "$root")
+    case $? in
+      0)
+        root=$repo
+        skills=$(find_skills "$root")
+        ;;
+      1) ;;
+      *) exit 1 ;;
+    esac
+  fi
+  [[ -n "$skills" ]] || die "no skills (directories with SKILL.md) under $root"
+
+  # Fail on two different skills sharing a name.
+  dupes=$(printf '%s\n' "$skills" | while IFS= read -r skill; do basename "$skill"; done | sort | uniq -d)
+  if [[ -n "$dupes" ]]; then
+    printf 'skld: duplicate skill names under %s:\n' "$root" >&2
+    while IFS= read -r name; do
+      while IFS= read -r skill; do
+        [[ "$(basename "$skill")" == "$name" ]] && printf '  %s\n' "$skill" >&2
+      done <<EOF
+$skills
+EOF
+    done <<EOF
+$dupes
+EOF
+    exit 1
+  fi
+
+  all_targets=$(detected_targets) || exit 1
+
+  # Plan every change before making any, so clashes leave nothing half-linked.
+  # Each plan line is action|link|skill|previous link target.
+  plan=''
+  conflicts=''
+  while IFS= read -r target; do
+    while IFS= read -r skill; do
+      link="$target/$(basename "$skill")"
+      current=''
+      if [[ -L "$link" ]]; then
+        current=$(readlink "$link")
+        if [[ "$current" == "$skill" ]]; then
+          action='skip'
+        elif [[ ! -e "$link" ]]; then
+          action='fix'
+        elif [[ "$FORCE" -eq 1 ]]; then
+          action='replace'
+        else
+          conflicts="$conflicts  $link -> $current (wanted $skill)
+"
+          continue
+        fi
+      elif [[ -e "$link" ]]; then
+        conflicts="$conflicts  $link exists and is not a symlink (never replaced)
+"
+        continue
+      else
+        action='link'
+      fi
+      plan="$plan$action|$link|$skill|$current
+"
+    done <<EOF
+$skills
+EOF
+  done <<EOF
+$all_targets
+EOF
+
+  if [[ -n "$conflicts" ]]; then
+    printf 'skld: nothing linked; these would clash (use --force to replace links):\n%s' "$conflicts" >&2
+    exit 1
+  fi
+
+  handled=''
+  while IFS='|' read -r action link skill previous; do
+    [[ -n "$link" ]] || continue
+    handled="$handled$link
+"
+    target=$(dirname "$link")
+    # Track created targets, as --dry-run doesn't actually create them.
+    if [[ ! -d "$target" ]]; then
+      case "$created_targets" in
+        *"|$target|"*) ;;
+        *)
+          act "create: $target" mkdir -p "$target"
+          created_targets="$created_targets|$target|"
+          ;;
+      esac
+    fi
+    case "$action" in
+      skip) say "skip: $link -> $skill (already linked)" ;;
+      link) act "link: $link -> $skill" ln -sfn "$skill" "$link" ;;
+      fix) act "fix: $link -> $skill (was dangling -> $previous)" ln -sfn "$skill" "$link" ;;
+      replace) act "replace: $link -> $skill (was -> $previous)" ln -sfn "$skill" "$link" ;;
+      *) die "internal error: unknown action $action" ;;
+    esac
+  done <<EOF
+$plan
+EOF
+
+  cmd_prune "$handled"
+}
+
+# Remove every link pointing into a directory, reporting every link seen.
+# Arguments:
+#   $1: directory, or empty for the current directory.
+cmd_unlink() {
+  local dir=${1:-.}
+  local root all_targets target link current
+  root=$(resolve_dir "$dir") || exit 1
+  all_targets=$(detected_targets) || exit 1
+  while IFS= read -r target; do
+    [[ -n "$target" ]] || continue
+    if [[ ! -d "$target" ]]; then
+      say "skip: $target (does not exist)"
+      continue
+    fi
+    while IFS= read -r link; do
+      [[ -n "$link" ]] || continue
+      current=$(readlink "$link")
+      case "$current" in
+        "$root" | "$root"/*)
+          act "unlink: $link (was -> $current)" rm "$link"
+          ;;
+        *)
+          say "skip: $link -> $current (not from $root)"
+          ;;
+      esac
+    done <<EOF
+$(links_in "$target")
+EOF
+  done <<EOF
+$all_targets
+EOF
+}
+
+# Parse options and run the requested command.
+main() {
+  local command='' positional=''
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -n | --dry-run) DRY_RUN=1 ;;
+      -f | --force) FORCE=1 ;;
+      -q | --quiet) QUIET=1 ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      -*) die "unknown option: $1 (see --help)" ;;
+      *)
+        if [[ -z "$command" ]]; then
+          command=$1
+        elif [[ -z "$positional" ]]; then
+          positional=$1
+        else
+          die "too many arguments (see --help)"
+        fi
+        ;;
+    esac
+    shift
+  done
+  readonly DRY_RUN FORCE QUIET
+
+  case "$command" in
+    link) cmd_link "$positional" ;;
+    unlink) cmd_unlink "$positional" ;;
+    prune | status | agents)
+      [[ -z "$positional" ]] || die "$command takes no directory"
+      "cmd_$command"
+      ;;
+    '')
+      usage
+      exit 1
+      ;;
+    *) die "unknown command: $command (see --help)" ;;
+  esac
+}
+
+main "$@"
